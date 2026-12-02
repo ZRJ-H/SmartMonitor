@@ -15,6 +15,86 @@ UserModel::UserModel()
 }
 
 // 仅匹配启用账户；查无记录返回 false 且无 SQL 错误，业务层据此计失败次数。
+bool UserModel::findActiveUserByName(QString &username, int &userId, QString &passwordHash)
+{
+    last_error_text.clear();
+    userId = -1;
+    passwordHash.clear();
+
+    DbConn *connection = DbConn::getInstance();
+    if (connection == nullptr || !connection->isOpen()) {
+        last_error_text = connection == nullptr
+                ? QStringLiteral("数据库连接尚未创建")
+                : connection->lastErrorText();
+        return false;
+    }
+
+    QSqlQuery query(connection->database());
+    query.prepare(
+        "SELECT id, username, password "
+        "FROM admin_user "
+        "WHERE username = :username "
+        "AND status = 1 "
+        "LIMIT 1"
+    );
+    query.bindValue(":username", username);
+
+    if (!query.exec()) {
+        last_error_text = query.lastError().text();
+        return false;
+    }
+    if (!query.next()) {
+        return false;
+    }
+
+    userId = query.value("id").toInt();
+    username = query.value("username").toString();
+    passwordHash = query.value("password").toString();
+    return true;
+}
+
+bool UserModel::updatePasswordHash(int userId, const QString &newHash)
+{
+    last_error_text.clear();
+    DbConn *connection = DbConn::getInstance();
+    if (connection == nullptr || !connection->isOpen()) {
+        last_error_text = connection == nullptr
+                ? QStringLiteral("数据库连接尚未创建")
+                : connection->lastErrorText();
+        return false;
+    }
+    QSqlQuery query(connection->database());
+    query.prepare("UPDATE admin_user SET password = :password WHERE id = :id");
+    query.bindValue(":password", newHash);
+    query.bindValue(":id", userId);
+    if (!query.exec()) {
+        last_error_text = query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+bool UserModel::countActiveUsers(int &count)
+{
+    last_error_text.clear();
+    count = -1;
+    DbConn *connection = DbConn::getInstance();
+    if (connection == nullptr || !connection->isOpen()) {
+        last_error_text = connection == nullptr
+                ? QStringLiteral("数据库连接尚未创建")
+                : connection->lastErrorText();
+        return false;
+    }
+    QSqlQuery query(connection->database());
+    if (!query.exec("SELECT COUNT(*) FROM admin_user WHERE status = 1") || !query.next()) {
+        last_error_text = query.lastError().text();
+        return false;
+    }
+    count = query.value(0).toInt();
+    return true;
+}
+
+// 仅匹配启用账户；查无记录返回 false 且无 SQL 错误，业务层据此计失败次数。
 bool UserModel::queryUserAndPwd(QString &username,
                                 QString &password,
                                 int &userId)
@@ -90,7 +170,8 @@ QString UserModel::lastErrorText() const
 }
 
 // 直接插入并依靠唯一键处理并发重名；失败后查询确认是否属于重复账号。
-UserModel::CreateResult UserModel::createUser(const QString &username, const QString &passwordHash)
+UserModel::CreateResult UserModel::createUser(const QString &username, const QString &passwordHash,
+                                             bool bootstrapOnly)
 {
     last_error_text.clear();
     auto *connection = DbConn::getInstance();
@@ -99,10 +180,17 @@ UserModel::CreateResult UserModel::createUser(const QString &username, const QSt
         return CreateError;
     }
     QSqlQuery query(connection->database());
-    query.prepare("INSERT INTO admin_user (username, password, status) VALUES (:name, :password, 1)");
+    // Recheck eligibility at insert time because deriving the password hash releases the database.
+    if (bootstrapOnly) {
+        query.prepare("INSERT INTO admin_user (username, password, status) "
+                      "SELECT :name, :password, 1 FROM (SELECT 1 AS seed) AS bootstrap "
+                      "LEFT JOIN admin_user AS active ON active.status = 1 WHERE active.id IS NULL");
+    } else {
+        query.prepare("INSERT INTO admin_user (username, password, status) VALUES (:name, :password, 1)");
+    }
     query.bindValue(":name", username);
     query.bindValue(":password", passwordHash);
-    if (query.exec()) return Created;
+    if (query.exec()) return query.numRowsAffected() == 0 ? BootstrapClosed : Created;
     last_error_text = query.lastError().text();
     // Let the unique database key arbitrate concurrent registrations too.
     QSqlQuery existing(connection->database());

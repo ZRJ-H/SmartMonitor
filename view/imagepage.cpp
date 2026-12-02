@@ -23,6 +23,11 @@
 #include <QGraphicsView>
 #include <QGraphicsScene>
 #include <QSignalBlocker>
+#include <QFutureWatcher>
+#include <QPromise>
+#include <QScrollBar>
+#include <QThreadPool>
+#include <QTimer>
 
 
 // 构造对象并初始化所需成员；冒号后的初始化列表先于函数体执行。
@@ -112,6 +117,11 @@ void ImagePage::initUi()
     thumbnails->setSelectionMode(QAbstractItemView::ExtendedSelection);
     thumbnails->setIconSize(QSize(160,100));
     thumbnails->setGridSize(QSize(180,140));
+    QPixmap placeholder(thumbnails->iconSize());
+    placeholder.fill(palette().color(QPalette::AlternateBase));
+    placeholderIcon_ = QIcon(placeholder);
+    connect(thumbnails->verticalScrollBar(), &QScrollBar::valueChanged,
+            this, &ImagePage::scheduleThumbnailLoad);
     thumbnails->setMinimumWidth(0);
     thumbnails->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
     content->addWidget(thumbnails,3);
@@ -194,14 +204,15 @@ void ImagePage::reload()
         table->clearSelection();
         table->setCurrentCell(-1,-1);
     }
+    ++reloadGeneration_;
+    displayedRows_.clear();
+    pendingRows_.clear();
     currentImages = images;
     thumbnails->clear();
     table->setRowCount(currentImages.size());
     for (int row = 0; row < currentImages.size(); ++row) {
         const FeatureImage &image = currentImages.at(row);
-        QImageReader reader(image.imagePath);
-        reader.setScaledSize(QSize(160,100));
-        auto item=new QListWidgetItem(QIcon(QPixmap::fromImage(reader.read())),
+        auto item=new QListWidgetItem(placeholderIcon_,
             image.imageName+"\n"+image.captureTime.toString("MM-dd HH:mm:ss"),thumbnails);
         item->setData(Qt::UserRole,row);
         QTableWidgetItem *nameItem = new QTableWidgetItem(image.imageName);
@@ -218,6 +229,107 @@ void ImagePage::reload()
 
     pageLabel->setText(QString("共 %1 张").arg(currentImages.size()));
     clearSelectionState();
+    loadVisibleThumbnails();
+}
+
+void ImagePage::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    scheduleThumbnailLoad();
+}
+
+void ImagePage::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    scheduleThumbnailLoad();
+}
+
+void ImagePage::scheduleThumbnailLoad()
+{
+    if (thumbnailLoadScheduled_) return;
+    thumbnailLoadScheduled_ = true;
+    QTimer::singleShot(0, this, [this] {
+        thumbnailLoadScheduled_ = false;
+        loadVisibleThumbnails();
+    });
+}
+
+void ImagePage::loadVisibleThumbnails()
+{
+    if (!thumbnails->isVisible() || currentImages.isEmpty()) return;
+
+    // The icon grid lays out items in horizontal lines. Binary search the actual
+    // item geometry so wrapping and partial rows also work after resizing.
+    const int gridHeight = thumbnails->gridSize().height();
+    const auto firstAtHeight = [this](int y) {
+        int low = 0;
+        int high = thumbnails->count();
+        while (low < high) {
+            const int mid = low + (high - low) / 2;
+            if (thumbnails->visualItemRect(thumbnails->item(mid)).bottom() < y)
+                low = mid + 1;
+            else
+                high = mid;
+        }
+        return low;
+    };
+    const int first = firstAtHeight(-gridHeight);
+    const int end = firstAtHeight(thumbnails->viewport()->height() + 2 * gridHeight);
+
+    // Drop pixmaps held by off-screen QListWidgetItems as well as bounding the
+    // decoded-image cache. A long scroll should not retain an icon per file.
+    for (auto it = displayedRows_.begin(); it != displayedRows_.end();) {
+        if (*it >= first && *it < end) {
+            ++it;
+        } else {
+            thumbnails->item(*it)->setIcon(placeholderIcon_);
+            it = displayedRows_.erase(it);
+        }
+    }
+    for (int row = first; row < end; ++row) {
+        if (displayedRows_.contains(row) || pendingRows_.contains(row)) continue;
+        const QString &path = currentImages.at(row).imagePath;
+        if (auto *cached = thumbnailCache_.object(path)) {
+            thumbnails->item(row)->setIcon(QIcon(QPixmap::fromImage(*cached)));
+            displayedRows_.insert(row);
+        } else if (activeDecodes_ < 4) {
+            decodeThumbnail(row, path);
+        }
+    }
+}
+
+void ImagePage::decodeThumbnail(int row, const QString &path)
+{
+    ++activeDecodes_;
+    pendingRows_.insert(row);
+    const quint64 generation = reloadGeneration_;
+    auto *watcher = new QFutureWatcher<QImage>(this);
+    connect(watcher, &QFutureWatcher<QImage>::finished, this,
+            [this, watcher, generation, row, path] {
+        --activeDecodes_;
+        watcher->deleteLater();
+        if (generation == reloadGeneration_) {
+            pendingRows_.remove(row);
+            const QImage image = watcher->result();
+            if (!image.isNull()) {
+                thumbnailCache_.insert(path, new QImage(image), image.sizeInBytes());
+                thumbnails->item(row)->setIcon(QIcon(QPixmap::fromImage(image)));
+            }
+            // Keep the placeholder for missing or unreadable files.
+            displayedRows_.insert(row);
+        }
+        scheduleThumbnailLoad();
+    });
+    QPromise<QImage> promise;
+    promise.start();
+    watcher->setFuture(promise.future());
+    const QSize size = thumbnails->iconSize();
+    QThreadPool::globalInstance()->start([path, size, promise = std::move(promise)]() mutable {
+        QImageReader reader(path);
+        reader.setScaledSize(size);
+        promise.addResult(reader.read());
+        promise.finish();
+    });
 }
 
 // 从行元数据取当前图片数组下标，不能把行号当作数据库 ID。

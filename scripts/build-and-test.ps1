@@ -1,7 +1,7 @@
-param(
+﻿param(
     [string]$QtRoot = 'D:/Develop/QT6/6.11.2/mingw_64',
     [string]$MinGWRoot = 'D:/Develop/QT6/Tools/mingw1310_64',
-    [string]$OpenCVBin = 'E:/opencv/install/x64/mingw/bin',
+    [string]$OpenCVBin = $(if ($env:SMART_MONITOR_OPENCV_BIN) { $env:SMART_MONITOR_OPENCV_BIN } else { 'E:/opencv/install/x64/mingw/bin' }),
     [string[]]$Projects = @(),
     [switch]$SkipApp,
     [int]$Jobs = 2
@@ -57,7 +57,7 @@ try {
     }
     if (!$Projects.Count) {
         $Projects = @(Get-ChildItem "$snapshot/tests/*_tests.pro" | ForEach-Object { 'tests/' + $_.Name })
-        if (!$SkipApp) { $Projects += 'day15_pro.pro' }
+        if (!$SkipApp) { $Projects += 'SmartMonitor.pro' }
     }
     $results = @()
     foreach ($project in $Projects) {
@@ -68,10 +68,17 @@ try {
         try {
             $destination = "$build/bin".Replace('\','/')
             $projectPath = Join-Path $snapshot $project
-            & $qmake $projectPath -spec win32-g++ 'CONFIG+=release' 'CONFIG-=debug' "DESTDIR=$destination" "OPENH264_RUNTIME_DLL=$root/bin/openh264-2.5.0-win64.dll" -after "DESTDIR=$destination" *> "$report/$name-qmake.log"
-            if ($LASTEXITCODE -ne 0) { throw "qmake failed: $name; see artifacts/verification" }
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            & $qmake $projectPath -spec win32-g++ 'CONFIG+=release' 'CONFIG-=debug' "SMART_MONITOR_OPENCV_BIN=$OpenCVBin" "DESTDIR=$destination" "OPENH264_RUNTIME_DLL=$root/bin/openh264-2.5.0-win64.dll" -after "DESTDIR=$destination" *> "$report/$name-qmake.log"
+            $qmakeExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            if ($qmakeExit -ne 0) { throw "qmake failed: $name; see artifacts/verification" }
+            $ErrorActionPreference = 'Continue'
             & $make "-j$Jobs" *> "$report/$name-build.log"
-            if ($LASTEXITCODE -ne 0) { Get-Content "$report/$name-build.log" -Tail 15; throw "Build failed: $name" }
+            $makeExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            if ($makeExit -ne 0) { Get-Content "$report/$name-build.log" -Tail 15; throw "Build failed: $name" }
             # 即使目标未重新链接，也确保实际 EXE 目录具有运行依赖。
             foreach ($dll in @('libopencv_world4140.dll','opencv_videoio_ffmpeg4140_64.dll')) {
                 Copy-Item -LiteralPath "$OpenCVBin/$dll" -Destination $destination -Force
@@ -97,7 +104,7 @@ try {
                 $results += [pscustomobject]@{ project=$project; status='passed'; log=$testLog }
             } else {
                 & "$PSScriptRoot/deploy-runtime.ps1" -OutputDir $destination -QtRoot $QtRoot -MinGWRoot $MinGWRoot -OpenCVBin $OpenCVBin -CleanStart
-                $results += [pscustomobject]@{ project=$project; status='built'; executable="$destination/day20_smart_monitor.exe"; sha256=(Get-FileHash -LiteralPath "$destination/day20_smart_monitor.exe" -Algorithm SHA256).Hash }
+                $results += [pscustomobject]@{ project=$project; status='built'; executable="$destination/SmartMonitor.exe"; sha256=(Get-FileHash -LiteralPath "$destination/SmartMonitor.exe" -Algorithm SHA256).Hash }
                 Write-Host "$name built"
             }
         } finally { Pop-Location }

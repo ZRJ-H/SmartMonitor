@@ -7,6 +7,10 @@
 
 #include "../model/featureimage.h"
 
+#include <QCache>
+#include <QIcon>
+#include <QImage>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QWidget>
 #include <memory>
@@ -40,6 +44,10 @@ signals:
     void imagesExported(int count);
     void imagesDeleted(int count);
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+
 private slots:
     void openViewer();
     void updatePreview(int currentRow);
@@ -48,6 +56,9 @@ private slots:
 
 private:
     void initUi();
+    void scheduleThumbnailLoad();
+    void loadVisibleThumbnails();
+    void decodeThumbnail(int row, const QString &path);
     QList<qint64> selectedIds() const;
     int imageIndexForRow(int row) const;
     void clearSelectionState();
@@ -56,6 +67,13 @@ private:
     QString imageDirectory;
     std::unique_ptr<ImageService> imageService;
     QList<FeatureImage> currentImages;
+    quint64 reloadGeneration_ = 0;
+    QCache<QString, QImage> thumbnailCache_{32 * 1024 * 1024};
+    QIcon placeholderIcon_;
+    QSet<int> displayedRows_;
+    QSet<int> pendingRows_;
+    int activeDecodes_ = 0;
+    bool thumbnailLoadScheduled_ = false;
     qint64 exceptionFilterId = 0;
 
     QDateTimeEdit *fromEdit;

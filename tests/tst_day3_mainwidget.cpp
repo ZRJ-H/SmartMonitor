@@ -23,6 +23,8 @@
 #include "../view/settingspage.h"
 #include "../service/monitoringcontroller.h"
 #include "../service/maintenancecontroller.h"
+#include "../service/analysis/analysisservice.h"
+#include "../view/analysis/analysispage.h"
 #include "../service/channelconfigservice.h"
 #include "../model/videomodel.h"
 #include "../service/sourceanalysisworker.h"
@@ -220,7 +222,7 @@ private slots:
         auto thumbnails=gallery->findChild<QListWidget*>("imageThumbnails");QCOMPARE(thumbnails->count(),1);
         QVERIFY(thumbnails->item(0)->text().contains("event.jpg"));QVERIFY(!thumbnails->item(0)->icon().isNull());
         navigation->click();events->selectRow(row);
-        auto player=widget.findChild<QMediaPlayer*>();QVERIFY(player->videoSink());
+        auto player=widget.findChild<PlaybackPage*>()->findChild<QMediaPlayer*>();QVERIFY(player->videoSink());
         QSignalSpy decoded(player->videoSink(),&QVideoSink::videoFrameChanged);
         logs->findChild<QPushButton*>("playEventVideoButton")->click();
         QCOMPARE(stack->currentWidget(),static_cast<QWidget*>(widget.findChild<PlaybackPage*>()));
@@ -259,8 +261,9 @@ private slots:
         QVERIFY(controller->findChildren<QWidget*>().isEmpty());
         for(auto thread:widget.findChildren<QThread*>()) {
             QObject *owner=thread;
-            while(owner && owner!=controller)owner=owner->parent();
-            QCOMPARE(owner,static_cast<QObject*>(controller));
+            while(owner && owner!=controller && owner->objectName()!="analysisController")owner=owner->parent();
+            QVERIFY(owner);
+            QVERIFY(owner==controller || owner->objectName()=="analysisController");
         }
     }
     void standalonePlaybackRejectsReplyFromPreviousSession() {
@@ -390,7 +393,7 @@ private slots:
         for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole+1).toInt()==66001)event=list->item(i);
         QVERIFY(event);QVERIFY(event->data(Qt::UserRole+2).toBool());QVERIFY(!event->toolTip().isEmpty());
         list->setCurrentItem(event);
-        auto player=widget.findChild<QMediaPlayer*>();QVERIFY(player);
+        auto player=widget.findChild<PlaybackPage*>()->findChild<QMediaPlayer*>();QVERIFY(player);
         QTRY_COMPARE_WITH_TIMEOUT(player->source(),QUrl::fromLocalFile(path),2000);
         QTRY_COMPARE_WITH_TIMEOUT(player->playbackState(),QMediaPlayer::PlayingState,2000);
     }
@@ -422,7 +425,7 @@ private slots:
     void guestStartsBackgroundWorkersAndRejectsFrames() {
         MainWidget widget;widget.show();QTest::qWait(20);
         const auto workers = widget.findChildren<QThread*>();
-        QCOMPARE(workers.size(),11); // Existing 10 workers plus the resource sampler.
+        QCOMPARE(workers.size(),12); // Monitoring workers, resource sampler and independent analysis service.
         QVERIFY(widget.findChild<QThread*>("processResourceMonitor"));
         for(auto thread:workers) QVERIFY(thread->isRunning());
         QVERIFY(!widget.findChild<QPushButton*>("startPreviewButton"));
@@ -433,7 +436,7 @@ private slots:
     void logoutKeepsWorkersClearsPreviewAndAllowsLoginAgain() {
         MainWidget widget;widget.show();QTest::qWait(20);
         const auto workers = widget.findChildren<QThread*>();
-        QCOMPARE(workers.size(),11); // Existing 10 workers plus the resource sampler.
+        QCOMPARE(workers.size(),12); // Monitoring workers, resource sampler and independent analysis service.
         QVERIFY(widget.findChild<QThread*>("processResourceMonitor"));
         widget.setLoggedInUser(17,"admin17");
         QCOMPARE(widget.findChildren<QThread*>(),workers);
@@ -454,6 +457,17 @@ private slots:
         QCOMPARE(widget.findChildren<QThread*>(),workers);
         for(auto thread:widget.findChildren<QThread*>()) QVERIFY(thread->isRunning());
         for(auto window:widget.findChildren<QLabel*>("videoWindow")) QVERIFY(!window->text().contains("请先登录"));
+    }
+    void independentAnalysisNavigationAndCleanShutdown() {
+        MainWidget widget;widget.show();widget.setLoggedInUser(17,"admin17");
+        auto nav=widget.findChild<QPushButton*>("analysisNavigation");QVERIFY(nav);QVERIFY(nav->isEnabled());nav->click();
+        auto page=widget.findChild<AnalysisPage*>();QVERIFY(page);QVERIFY(page->isVisible());
+        QVERIFY(page->findChildren<QThread*>().isEmpty());
+        auto controller=widget.findChild<AnalysisService*>();QVERIFY(controller);QVERIFY(controller->findChildren<QWidget*>().isEmpty());
+        const auto screenshot=qEnvironmentVariable("SMART_MONITOR_MAIN_ANALYSIS_SCREENSHOT");
+        if(!screenshot.isEmpty()){QTest::qWait(100);QVERIFY(widget.grab().save(screenshot));}
+        QSignalSpy stopped(&widget,&MainWidget::shutdownReady);widget.requestShutdown();
+        QTRY_COMPARE_WITH_TIMEOUT(stopped.size(),1,10000);QVERIFY(controller->stopped());
     }
     void startupRoutesToLoginWindow() {
         auto manager=WindowManager::getInstance();manager->showMainWindow();QTest::qWait(20);
@@ -559,7 +573,7 @@ private slots:
         auto list=widget.findChild<QListWidget*>("recordList");QVERIFY(list);list->clear();
         auto valid=new QListWidgetItem("valid",list);valid->setData(Qt::UserRole+1,65001);
         auto missing=new QListWidgetItem("missing",list);missing->setData(Qt::UserRole+1,999999);
-        auto player=widget.findChild<QMediaPlayer*>();QVERIFY(player);
+        auto player=widget.findChild<PlaybackPage*>()->findChild<QMediaPlayer*>();QVERIFY(player);
         list->setCurrentItem(valid);QVERIFY(QMetaObject::invokeMethod(widget.findChild<QWidget*>("playbackPage"),"play_selected_record"));
         QTRY_VERIFY_WITH_TIMEOUT(player->duration()>0,3000);
         QCOMPARE(player->source(),QUrl::fromLocalFile(path));

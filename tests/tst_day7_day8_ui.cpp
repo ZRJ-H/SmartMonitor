@@ -15,6 +15,13 @@
 #include <QSqlQuery>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QThreadPool>
+
+static QColor thumbnailColor(const QListWidgetItem *item)
+{
+    const QImage icon = item->icon().pixmap(16, 16).toImage();
+    return icon.isNull() ? QColor() : icon.pixelColor(icon.rect().center());
+}
 
 class Day7Day8UiTests : public QObject
 {
@@ -79,6 +86,8 @@ private slots:
     void init();
     void cleanup();
     void imagePageShowsAllResultsAndScrolls();
+    void thumbnailsDecodeOnDemandWhenScrolled();
+    void oldThumbnailCannotReplaceFilteredRow();
     void selectingVideoImageEmitsPlaybackRequest();
     void missingImageShowsPlaceholderAndKeepsDeleteAvailable();
 
@@ -164,6 +173,60 @@ void Day7Day8UiTests::imagePageShowsAllResultsAndScrolls()
     QTest::qWait(30);
     thumbnails->scrollToTop();
     QVERIFY(thumbnails->visualItemRect(thumbnails->item(4)).top() < narrowRowTop || thumbnails->visualItemRect(thumbnails->item(4)).top() == thumbnails->visualItemRect(thumbnails->item(0)).top());
+}
+
+void Day7Day8UiTests::thumbnailsDecodeOnDemandWhenScrolled()
+{
+    QTemporaryDir directory;
+    const auto start = QDateTime::currentDateTime();
+    QImage sample(32, 32, QImage::Format_RGB32);
+    sample.fill(Qt::green);
+    for (int row = 0; row < 60; ++row) {
+        const QString name = QString::number(row) + ".png";
+        const QString path = directory.filePath(name);
+        QVERIFY(sample.save(path));
+        QVERIFY(insertImage(name, path, start.addSecs(row)));
+    }
+    ImagePage page(database, directory.path());
+    page.resize(900, 400);
+    page.show();
+    page.reload();
+    auto *list = page.findChild<QListWidget *>("imageThumbnails");
+    QVERIFY(!list->item(0)->icon().isNull());
+    QVERIFY(thumbnailColor(list->item(0)) != QColor(Qt::green));
+    QTRY_COMPARE(thumbnailColor(list->item(0)), QColor(Qt::green));
+    QVERIFY(thumbnailColor(list->item(59)) != QColor(Qt::green));
+    list->scrollToItem(list->item(59));
+    QTRY_COMPARE(thumbnailColor(list->item(59)), QColor(Qt::green));
+}
+
+void Day7Day8UiTests::oldThumbnailCannotReplaceFilteredRow()
+{
+    QTemporaryDir directory;
+    const QDateTime start(QDate(2026, 9, 22), QTime(9, 0));
+    QImage sample(32, 32, QImage::Format_RGB32);
+    const auto add = [&](const QString &name, Qt::GlobalColor color, int seconds) {
+        sample.fill(color);
+        const auto path = directory.filePath(name);
+        return sample.save(path) && insertImage(name, path, start.addSecs(seconds)) > 0;
+    };
+    QVERIFY(add("older.png", Qt::blue, 0));
+    QVERIFY(add("newer.png", Qt::red, 1));
+    ImagePage page(database, directory.path());
+    page.show();
+    page.reload();
+    // Let the old request finish I/O while its GUI completion is still queued.
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    page.findChild<QDateTimeEdit *>("imageToEdit")->setDateTime(start);
+    page.findChild<QPushButton *>("queryImageButton")->click();
+    auto *list = page.findChild<QListWidget *>("imageThumbnails");
+    QCOMPARE(list->count(), 1);
+    bool sawWrongImage = false;
+    connect(list, &QListWidget::itemChanged, this, [&](QListWidgetItem *item) {
+        if (thumbnailColor(item) == QColor(Qt::red)) sawWrongImage = true;
+    });
+    QTRY_COMPARE(thumbnailColor(list->item(0)), QColor(Qt::blue));
+    QVERIFY(!sawWrongImage);
 }
 
 void Day7Day8UiTests::selectingVideoImageEmitsPlaybackRequest()

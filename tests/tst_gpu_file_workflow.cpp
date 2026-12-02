@@ -1,3 +1,4 @@
+#include "../view/playbackpage.h"
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QSqlQuery>
@@ -57,7 +58,7 @@ private slots:
       sourceList->itemClicked(sourceList->item(0));
       QVERIFY(QMetaObject::invokeMethod(widget.findChild<QWidget*>("playbackPage"),"stop_playback"));
       QTest::qWait(500);
-      auto player=widget.findChild<QMediaPlayer*>();QVERIFY(player);
+      auto player=widget.findChild<PlaybackPage*>()->findChild<QMediaPlayer*>();QVERIFY(player);
       QVERIFY(player->source().isEmpty());
       QVERIFY(QMetaObject::invokeMethod(widget.findChild<QWidget*>("playbackPage"),"play_selected_record"));
       QTRY_COMPARE_WITH_TIMEOUT(player->source(),QUrl::fromLocalFile(source),5000);
@@ -67,10 +68,10 @@ private slots:
       QCOMPARE(player->playbackState(),QMediaPlayer::PausedState);
       QVERIFY(QMetaObject::invokeMethod(widget.findChild<QWidget*>("playbackPage"),"resume_playback"));
       QTRY_COMPARE(player->playbackState(),QMediaPlayer::PlayingState);
-      QTRY_VERIFY_WITH_TIMEOUT(widget.findChild<QVideoWidget*>()->videoSink()->videoFrame().isValid(),5000);
+      QTRY_VERIFY_WITH_TIMEOUT(widget.findChild<PlaybackPage*>()->findChild<QVideoWidget*>()->videoSink()->videoFrame().isValid(),5000);
       const QString capture=qEnvironmentVariable("SMART_MONITOR_UI_CAPTURE_DIR");
       if(!capture.isEmpty()){QDir().mkpath(capture);QTest::qWait(250);widget.grab().save(capture+"/source-event-playback.png");
-        const auto decoded=widget.findChild<QVideoWidget*>()->videoSink()->videoFrame().toImage();QVERIFY(!decoded.isNull());decoded.save(capture+"/decoded-original-frame.png");}
+        const auto decoded=widget.findChild<PlaybackPage*>()->findChild<QVideoWidget*>()->videoSink()->videoFrame().toImage();QVERIFY(!decoded.isNull());decoded.save(capture+"/decoded-original-frame.png");}
       qInfo()<<"REAL_FOOTAGE"<<"durationMs"<<measuredMs<<"frames"<<frames[0]<<frames[1]<<frames[2]<<frames[3]<<"cycles"<<cycles<<"heartbeatMaxMs"<<maxGap<<"heartbeatP95Ms"<<gaps.value(gaps.size()*95/100);
     }
     qint64 bytes=0;int mp4=0,jpg=0;QDirIterator it(dir.path(),QDir::Files,QDirIterator::Subdirectories);

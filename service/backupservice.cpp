@@ -10,6 +10,8 @@
 #include <QProcessEnvironment>
 #include <QTimer>
 #include <QUuid>
+#include <QSqlQuery>
+#include <QSqlError>
 // 构造对象并初始化所需成员；冒号后的初始化列表先于函数体执行。
 BackupService::BackupService(QObject *parent):QObject(parent) {
     connect(&process,&QProcess::finished,this,[this](int code,QProcess::ExitStatus status){
@@ -22,6 +24,19 @@ BackupService::BackupService(QObject *parent):QObject(parent) {
 // 验证条件后异步发起 mysqldump；返回 true 仅表示已发起，完成必须等待 finished。
 bool BackupService::start(const QSqlDatabase &db,const QString &directory,const QString &executable) {
     if(running()) return false;
+    if (db.driverName()=="QSQLITE" && db.databaseName()!=":memory:") {
+        if (!db.isOpen() || !QDir().mkpath(directory)) {
+            emit finished(false, QStringLiteral("本地数据库未打开或备份目录不可写")); return false;
+        }
+        const QString target=QDir(directory).absoluteFilePath("smart-monitor-"+
+            QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")+"-"+
+            QUuid::createUuid().toString(QUuid::Id128).left(8)+".sqlite");
+        QSqlQuery query(db); query.prepare("VACUUM INTO ?"); query.addBindValue(target);
+        const bool ok=query.exec();
+        if (!ok) QFile::remove(target);
+        emit finished(ok, ok ? target : query.lastError().text());
+        return ok;
+    }
     if(db.driverName()!="QMYSQL" || !QFileInfo::exists(executable) || !QDir().mkpath(directory)){
         emit finished(false,"备份需要 QMYSQL 数据库、可写目录及 mysqldump.exe"); return false;
     }
@@ -29,7 +44,7 @@ bool BackupService::start(const QSqlDatabase &db,const QString &directory,const 
     finalPath=QDir(directory).absoluteFilePath(name); pendingPath=finalPath+".partial";
     auto env=QProcessEnvironment::systemEnvironment();env.insert("MYSQL_PWD",db.password());
     process.setProcessEnvironment(env);
-    process.start(executable,{"--host="+db.hostName(),"--user="+db.userName(),"--default-character-set=utf8mb4",
+    process.start(executable,{"--host="+db.hostName(),"--port="+QString::number(db.port()>0 ? db.port() : 3306),"--user="+db.userName(),"--default-character-set=utf8mb4",
                              "--single-transaction","--routines","--events","--hex-blob",
                              "--result-file="+pendingPath,db.databaseName()});
     const QString attempt=pendingPath;

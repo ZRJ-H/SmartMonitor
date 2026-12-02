@@ -20,6 +20,7 @@ class OperationLogPage : public QWidget {
     Q_OBJECT
 public:
     explicit OperationLogPage(const QSqlDatabase &database,QWidget *parent=nullptr);
+    void addAnalysisTab(QWidget *page);
 public slots:
     void reload();
 signals:

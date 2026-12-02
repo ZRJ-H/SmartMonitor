@@ -62,12 +62,17 @@ void MonitoringController::setChannels(const QList<ChannelConfig>& channels)
 }
 void MonitoringController::setStorage(const SystemConfig& config)
 {
+    const bool recordingChanged = record_directory_ != config.videoDirectory
+        || record_segment_seconds_value_ != config.segmentSeconds
+        || capture_interval_value_ != config.captureIntervalMs;
     record_directory_ = config.videoDirectory;
     image_directory_ = QDir(config.imageDirectory).absolutePath();
     record_segment_seconds_value_ = config.segmentSeconds;
     capture_interval_value_ = config.captureIntervalMs;
     if (storage_worker_)
         storage_worker_->setDirectories(recovery_directory_, image_directory_);
+    if (!recordingChanged)
+        return;
     for (int i = 0; i < 4; ++i)
         if (preview_running_[i]) {
             stop_channel(i);
@@ -118,10 +123,7 @@ void MonitoringController::listSourceEvents(int page, int channel, bool history)
 void MonitoringController::resolveSourcePlayback(const SourceEventRow& row, quint64 request)
 {
     if (source_worker_)
-        QMetaObject::invokeMethod(
-            source_worker_,
-            [worker = source_worker_, row, request] { worker->resolvePlayback(row, request); },
-            Qt::QueuedConnection);
+        source_worker_->resolvePlayback(row, request);
 }
 void MonitoringController::relocateSource(const QString& asset, const QString& path)
 {
@@ -164,6 +166,8 @@ void MonitoringController::init_workers()
     qRegisterMetaType<QList<qint64>>();
     qRegisterMetaType<cv::Mat>("cv::Mat");
     qRegisterMetaType<Video>("Video");
+    capture_delivery_ = std::make_shared<CaptureDelivery>();
+    const auto delivery = capture_delivery_;
     for (int i = 0; i < 4; ++i) {
         monitor_threads_[i] = new QThread(this);
         monitor_tasks_[i] = new MonitorTask;
@@ -175,7 +179,11 @@ void MonitoringController::init_workers()
         connect(monitor_threads_[i], &QThread::finished, monitor_tasks_[i], &QObject::deleteLater);
         connect(record_threads_[i], &QThread::finished, record_tasks_[i], &QObject::deleteLater);
         connect(monitor_tasks_[i], &MonitorTask::sourcePosition, source_worker_,
-            &SourceAnalysisWorker::requestPosition, Qt::DirectConnection);
+            [delivery, worker = source_worker_](int channel, qint64 pts, quint64 generation) {
+                QReadLocker lock(&delivery->lock);
+                if (delivery->open)
+                    worker->requestPosition(channel, pts, generation);
+            }, Qt::DirectConnection);
         connect(
             source_worker_, &SourceAnalysisWorker::boxesReady, monitor_tasks_[i],
             [task = monitor_tasks_[i], i](
@@ -199,7 +207,10 @@ void MonitoringController::init_workers()
         // DirectConnection 仅访问带锁邮箱，GUI/录像仍在各自线程消费。
         connect(
             monitor_tasks_[i], &MonitorTask::frameReady, this,
-            [this, i](const cv::Mat& frame, int) {
+            [this, i, delivery](const cv::Mat& frame, int) {
+                QReadLocker lock(&delivery->lock);
+                if (!delivery->open)
+                    return;
                 // 未登录时不向 GUI 排队图像，录像消费者仍正常接收帧。
                 if (!preview_delivery_enabled_.load())
                     return;
@@ -219,7 +230,10 @@ void MonitoringController::init_workers()
         auto recorder = record_tasks_[i];
         connect(
             monitor_tasks_[i], &MonitorTask::frameReady, recorder,
-            [this, i, recorder](const cv::Mat& frame, int) {
+            [this, i, recorder, delivery](const cv::Mat& frame, int) {
+                QReadLocker lock(&delivery->lock);
+                if (!delivery->open)
+                    return;
                 if (!recording_enabled_ || !record_channel_enabled_[i].load())
                     return;
                 if (recording_mailboxes_[i].publish(frame)) {
@@ -288,16 +302,40 @@ void MonitoringController::shutdown_workers()
     shutting_down_workers_ = true;
     if (source_worker_)
         source_worker_->cancel();
-    // 先同步停止采集并释放设备，再退出线程，避免对象销毁时仍在读取帧。
+    {
+        QWriteLocker lock(&capture_delivery_->lock);
+        capture_delivery_->open = false;
+    }
+    // Queue stop and quit together so that each event loop releases its device first.
     for (int i = 0; i < 4; ++i) {
-        if (monitor_tasks_[i] && monitor_threads_[i] && monitor_threads_[i]->isRunning()) {
-            QMetaObject::invokeMethod(monitor_tasks_[i], "stopCapture", Qt::BlockingQueuedConnection);
+        auto task = monitor_tasks_[i];
+        auto thread = monitor_threads_[i];
+        // Pending controller calls must not target a task once its event loop exits.
+        monitor_tasks_[i] = nullptr;
+        if (task && thread && thread->isRunning()) {
+            disconnect(task, nullptr, this, nullptr);
+            QMetaObject::invokeMethod(task, [task, thread] {
+                task->stopCapture();
+                thread->quit();
+            }, Qt::QueuedConnection);
         }
     }
     for (int i = 0; i < 4; ++i) {
-        if (monitor_threads_[i] && monitor_threads_[i]->isRunning()) {
-            monitor_threads_[i]->quit();
-            monitor_threads_[i]->wait();
+        auto thread = monitor_threads_[i];
+        if (thread && !thread->wait(3000)) {
+            qWarning() << "Capture shutdown timed out on channel" << i + 1;
+            thread->quit();
+            thread->setParent(nullptr);
+            // finished() precedes deferred worker destruction, which can itself block.
+            auto reap = new QTimer(thread);
+            connect(reap, &QTimer::timeout, thread, [thread, reap] {
+                if (thread->wait(0)) {
+                    reap->stop();
+                    thread->deleteLater();
+                }
+            });
+            reap->start(3000);
+            monitor_threads_[i] = nullptr;
         }
     }
     for (int i = 0; i < 4; ++i) {
@@ -311,7 +349,6 @@ void MonitoringController::shutdown_workers()
             record_threads_[i]->quit();
             record_threads_[i]->wait();
         }
-        monitor_tasks_[i] = nullptr;
         record_tasks_[i] = nullptr;
         delete monitor_threads_[i];
         monitor_threads_[i] = nullptr;

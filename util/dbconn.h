@@ -43,6 +43,7 @@ private:
     // 数据库单例指针
     static DbConn* dbConn;
 
+    QString configurationError;
     QSqlDatabase db; // Qt 数据库连接句柄，Model 通过副本共享同一底层连接。
 };
 

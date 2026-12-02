@@ -38,6 +38,7 @@ WindowManager::WindowManager(QObject *parent)
             this, &WindowManager::showLoginWindow);
     connect(login_widget, &LoginWidget::login_success,
             this, &WindowManager::onLoginSuccess);
+    connect(main_widget, &MainWidget::shutdownReady, qApp, &QApplication::quit);
     connect(login_widget, &LoginWidget::login_cancelled,
             this, &WindowManager::onLoginCancelled);
 }
@@ -84,5 +85,5 @@ void WindowManager::onLoginSuccess(int userId, const QString &userName)
 void WindowManager::onLoginCancelled()
 {
     login_widget->hide();
-    QApplication::quit();
+    main_widget->requestShutdown();
 }

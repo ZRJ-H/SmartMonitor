@@ -41,7 +41,7 @@ struct LoginResult
 };
 
 struct RegistrationResult {
-    enum Status { Success, InvalidUserName, InvalidPassword, PasswordMismatch, DuplicateUser, DatabaseError };
+    enum Status { Success, InvalidUserName, InvalidPassword, PasswordMismatch, DuplicateUser, RegistrationClosed, DatabaseError };
     Status status = DatabaseError;
     QString message;
 };
@@ -51,12 +51,14 @@ class UserService
 {
 public:
     UserService();
-    RegistrationResult registerUser(const QString &name, const QString &password, const QString &confirmation);
+    RegistrationResult registerUser(const QString &name, const QString &password, const QString &confirmation, bool authorizedByAdmin = false);
     // 验证输入、检查限流、查询用户并更新时间；返回完整业务结果。
     LoginResult login(const QString &userName, const QString &plainPassword);
 
 private:
-    // 将明文转换为数据库使用的 MD5 十六进制字符串。
+    static QString hashPassword(const QString &plainPassword);
+    static bool verifyPassword(const QString &plainPassword, const QString &storedHash, bool *needsUpgrade = nullptr);
+    // 兼容旧版课程数据库的 MD5 摘要，仅用于历史账号首次登录校验与平滑迁移。
     static QString md5Text(const QString &text);
     UserModel user_model;          // admin_user 表的数据访问对象。
     LoginThrottle login_throttle;  // 会话期内按用户名记录连续失败次数。

@@ -16,10 +16,11 @@ bool AuthPolicy::isUserNameValid(const QString &userName)
     return pattern.match(userName).hasMatch();
 }
 
-// 检查长度和空白字符；这里只是课程输入规则，不代表密码强度完整评估。
+// 检查长度和空白字符；允许 6~64 位非空白口令，配合加盐 PBKDF2 存储。
 bool AuthPolicy::isPasswordValid(const QString &password)
 {
-    static const QRegularExpression pattern(QStringLiteral("^\\S{6,8}$"));
+    static const QRegularExpression pattern(QStringLiteral(R"(\A\S{6,64}\z)"),
+                                            QRegularExpression::UseUnicodePropertiesOption);
     return pattern.match(password).hasMatch();
 }
 

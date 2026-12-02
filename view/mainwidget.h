@@ -13,6 +13,10 @@ class ImagePage;
 class OperationLogPage;
 class MonitoringController;
 class MaintenanceController;
+class AnalysisService;
+class AnalysisPage;
+class AnalysisLogView;
+class QCloseEvent;
 // 只组装页面、连接模块和维护会话，不持有播放器、工作线程或页面控件。
 class MainWidget : public QWidget {
     Q_OBJECT
@@ -20,14 +24,18 @@ public:
     explicit MainWidget(QWidget* parent = nullptr);
     ~MainWidget() override;
     void setLoggedInUser(int id, const QString& name);
+    void requestShutdown();
     bool isLoggedIn() const
     {
         return auth_session.isLoggedIn();
     }
 signals:
     void login_requested();
+    void shutdownReady();
     void previewFramePresented(int channel);
     void detectionCycleCompleted(int channel, qint64 elapsed);
+protected:
+    void closeEvent(QCloseEvent *event) override;
 private slots:
     void show_monitor_page();
     void show_playback_page();
@@ -51,6 +59,11 @@ private:
     OperationLogPage* log_page_ = nullptr;
     MonitoringController* monitoring_ = nullptr;
     MaintenanceController* maintenance_ = nullptr;
+    AnalysisService *analysis_ = nullptr;
+    AnalysisPage *analysis_page_ = nullptr;
+    AnalysisLogView *analysis_logs_ = nullptr;
+    QPushButton *analysis_button_ = nullptr;
+    bool closing_ = false;
     QPushButton *btn_monitor_page = nullptr, *btn_playback_page = nullptr, *btn_setting_page = nullptr,
                 *btn_login = nullptr, *images_button_ = nullptr, *logs_button_ = nullptr;
     QLabel *lab_login = nullptr, *lab_time = nullptr;

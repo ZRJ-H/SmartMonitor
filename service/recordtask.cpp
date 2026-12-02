@@ -133,8 +133,9 @@ void RecordTask::closeSegment()
     if (file.exists() && file.size() > 0) {
         const Video video=segment_.finish(QDateTime::currentDateTime(), file.size());
         if(event_.active()){
+            const bool complete = event_.shouldFinish(elapsed_.elapsed()) && event_frames_.size() == 3;
             emit eventSegmentSaved(video,event_.key(),event_confidence_,event_frames_,event_offsets_,
-                                   event_.shouldFinish(elapsed_.elapsed()));
+                                   complete);
         }else emit segmentSaved(video);
     } else {
         const QString path = segment_.filePath();

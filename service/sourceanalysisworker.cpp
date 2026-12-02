@@ -13,26 +13,45 @@
 #include <QUuid>
 #include <QElapsedTimer>
 #include <QThread>
+#include <QThreadPool>
+#include <QFutureWatcher>
+#include <QPromise>
 #include <opencv2/videoio.hpp>
 #include <cmath>
 #include <stdexcept>
 namespace { QString digest(const QByteArray &data){return QString::fromLatin1(QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex());}
-void require(bool ok,const QString &error){if(!ok)throw std::runtime_error(error.toStdString());} }
+void require(bool ok,const QString &error){if(!ok)throw std::runtime_error(error.toStdString());}
+
+template<typename Cancelled>
+QString fileDigest(const QString &path, Cancelled cancelled) {
+    QFile file(path);
+    require(file.open(QIODevice::ReadOnly), "无法读取文件："+path);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    while (!file.atEnd()) {
+        require(!cancelled(), "分析已取消");
+        const QByteArray bytes = file.read(1024 * 1024);
+        require(file.error() == QFileDevice::NoError && !bytes.isEmpty(), file.errorString());
+        hash.addData(bytes);
+    }
+    return QString::fromLatin1(hash.result().toHex());
+}
+}
 struct SourceAnalysisWorker::Job {
     QString backend;
     QString key,asset,path,model,status="running";
     qint64 size=0,modified=0,nextMs=0,sample=0,activeSample=-1,activeStart=0,lastPositive=0,previousPts=-1,decoded=0;
     cv::VideoCapture capture;DetectionWorker detector;double threshold=0.5;
+    bool resumeAttempted = false;
+    qint64 resumeAnchor = -1;
+    qint64 committedPts = -1;
+    bool usingSeek = false;
 };
 SourceAnalysisWorker::SourceAnalysisWorker(QString directory,QObject *parent):QObject(parent),directory_(std::move(directory)){
     timer_.setParent(this);timer_.setSingleShot(true);connect(&timer_,&QTimer::timeout,this,&SourceAnalysisWorker::tick);
 }
 SourceAnalysisWorker::~SourceAnalysisWorker(){shutdown();}
 QString SourceAnalysisWorker::hashFile(const QString &path){
-    QFile f(path);require(f.open(QIODevice::ReadOnly),"无法读取文件："+path);
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    while(!f.atEnd()){if(cancelled_.load())throw std::runtime_error("分析已取消");auto bytes=f.read(1024*1024);require(!bytes.isEmpty()||f.atEnd(),f.errorString());hash.addData(bytes);}
-    return QString::fromLatin1(hash.result().toHex());
+    return fileDigest(path, [this] { return cancelled_.load(); });
 }
 void SourceAnalysisWorker::exec(const QString &sql,const QVariantList &args){
     QSqlQuery q(db_);require(q.prepare(sql),q.lastError().text());for(const auto &arg:args)q.addBindValue(arg);require(q.exec(),q.lastError().text());
@@ -144,17 +163,59 @@ void SourceAnalysisWorker::tick(){
 void SourceAnalysisWorker::process(Job &j){
     QFileInfo f(j.path);require(f.exists()&&f.size()==j.size&&f.lastModified().toMSecsSinceEpoch()==j.modified,"原视频被替换，停止当前分析");
     cv::Mat frame;bool sampled=false;bool eof=false;qint64 pts=0;
+    auto restartSequentially = [&j] {
+        j.capture.release();
+        require(j.capture.open(j.path.toStdString(), cv::CAP_FFMPEG,
+                               std::vector<int>{cv::CAP_PROP_N_THREADS, 2}), "无法从起点重新打开原视频");
+        j.decoded = 0;
+        j.previousPts = -1;
+        j.resumeAnchor = -1;
+        j.usingSeek = false;
+    };
+    if (j.nextMs > 0 && j.decoded == 0 && !j.resumeAttempted) {
+        j.resumeAttempted = true;
+        QSqlQuery previous(db_);
+        previous.prepare("SELECT pts FROM samples WHERE analysis=? AND sample=?");
+        previous.addBindValue(j.key);
+        previous.addBindValue(j.sample - 1);
+        require(previous.exec(), previous.lastError().text());
+        if (previous.next()) {
+            j.committedPts = j.resumeAnchor = previous.value(0).toLongLong();
+            const bool seeked = j.capture.set(cv::CAP_PROP_POS_MSEC, qMax<qint64>(0, j.nextMs - 2000));
+            const double skipped = j.capture.get(cv::CAP_PROP_POS_FRAMES);
+            if (seeked && std::isfinite(skipped) && skipped >= 0) {
+                j.decoded = qRound64(skipped);
+                j.usingSeek = true;
+            } else
+                restartSequentially();
+        }
+    }
     // Bounded decode work per timer turn; the worker can process stop/configuration.
     for(int n=0;n<12&&!cancelled_.load();++n){
-        if(!j.capture.read(frame)){eof=true;break;}++j.decoded;
+        if(!j.capture.read(frame)){
+            if (j.resumeAnchor >= 0) { restartSequentially(); return; }
+            eof=true;break;
+        }++j.decoded;
         const double ms=j.capture.get(cv::CAP_PROP_POS_MSEC);
+        // Verify the seek against the last committed frame before adding any samples.
+        if (j.usingSeek && (!std::isfinite(ms) || ms < 0 || qRound64(ms) <= j.previousPts ||
+                (j.resumeAnchor >= 0 && qRound64(ms) > j.resumeAnchor))) {
+            restartSequentially();
+            return;
+        }
         require(std::isfinite(ms)&&ms>=0,"解码器未提供有效源时间戳");pts=qRound64(ms);
         require(j.previousPts<0||pts>j.previousPts,"源时间戳未递增，不能可靠定位事件");j.previousPts=pts;
-        if(pts>=j.nextMs){sampled=true;break;}
+        if (j.resumeAnchor >= 0) {
+            if (pts == j.resumeAnchor)
+                j.resumeAnchor = -1;
+            continue;
+        }
+        if(pts>j.committedPts && pts>=j.nextMs){sampled=true;break;}
     }
     if(cancelled_.load())return;
     if(eof){
         const qint64 expected=qRound64(j.capture.get(cv::CAP_PROP_FRAME_COUNT));
+        if (j.usingSeek && expected > j.decoded) { restartSequentially(); return; }
         require(expected<=0||j.decoded>=expected,"视频未完整解码，保留检查点待重试");
         // Re-hash before completion so a modified source cannot receive a complete stamp.
         require(hashFile(j.path)==j.asset,"分析期间源视频内容改变");
@@ -166,7 +227,7 @@ void SourceAnalysisWorker::process(Job &j){
         emit analysisFinished(j.key,q.value(0).toInt());for(auto it=channels_.cbegin();it!=channels_.cend();++it)if(it.value()==j.key)emit message(it.key(),"文件分析完成，循环播放复用结果；原视频未重新录制");refresh();return;
     }
     if(!sampled)return;
-    QElapsedTimer clock;clock.start();const auto result=j.detector.detect(frame);const auto elapsed=clock.elapsed();require(result.error.isEmpty(),result.error);
+    QElapsedTimer clock;clock.start();const auto result=j.detector.detect(frame,true);const auto elapsed=clock.elapsed();require(result.error.isEmpty(),result.error);
     for(auto it=channels_.cbegin();it!=channels_.cend();++it)if(it.value()==j.key)emit inferenceCompleted(it.key(),elapsed);
     if(result.backend!=j.backend){j.backend=result.backend;for(auto it=channels_.cbegin();it!=channels_.cend();++it)if(it.value()==j.key)emit message(it.key(),"检测后端："+j.backend);}
     QJsonArray boxes;for(auto b:result.boxes)boxes.append(QJsonArray{b.x,b.y,b.width,b.height});
@@ -189,7 +250,7 @@ void SourceAnalysisWorker::process(Job &j){
     }
     const qint64 next=j.nextMs+500;
     exec("UPDATE analyses SET status='running',next_ms=?,sample=?,active_sample=?,active_start=?,last_positive=? WHERE analysis=?",{next,j.sample+1,active,start,last,j.key});
-    require(db_.commit(),db_.lastError().text());j.nextMs=next;++j.sample;j.activeSample=active;j.activeStart=start;j.lastPositive=last;
+    require(db_.commit(),db_.lastError().text());j.committedPts=pts;j.nextMs=next;++j.sample;j.activeSample=active;j.activeStart=start;j.lastPositive=last;
     if(newEvent)refresh();
 }
 void SourceAnalysisWorker::listEvents(int page,int channel,bool history){history_=history;listPage_=qMax(0,page);listChannel_=channel;QString e;if(!openIndex(e)){emit message(0,e);return;}refresh();}
@@ -214,13 +275,46 @@ void SourceAnalysisWorker::relocate(const QString &asset,const QString &path){
     }catch(const std::exception &e){emit message(0,QString::fromUtf8(e.what()));}
 }
 void SourceAnalysisWorker::shutdown(){
+    cancel();
     timer_.stop();jobs_.clear();channels_.clear();
     if(db_.isValid()){db_.close();db_=QSqlDatabase();QSqlDatabase::removeDatabase(connectionName_);}connectionName_.clear();
 }
 
 void SourceAnalysisWorker::resolvePlayback(const SourceEventRow &row,quint64 request){
-    QString error;
-    try{require(hashFile(row.path)==row.asset,"原视频内容已变化，请重新定位相同内容的文件");}
-    catch(const std::exception &e){error=QString::fromUtf8(e.what());}
-    emit playbackResolved(row,request,error);
+    playback_->request.store(request);
+    if (thread() != QThread::currentThread()) {
+        QMetaObject::invokeMethod(this, [this, row, request] { startPlaybackHash(row, request); },
+                                  Qt::QueuedConnection);
+        return;
+    }
+    startPlaybackHash(row, request);
+}
+
+void SourceAnalysisWorker::startPlaybackHash(const SourceEventRow &row, quint64 request) {
+    if (cancelled_.load()) return;
+    const auto state = playback_;
+    auto stale = [state, request] {
+        return state->stopped.load() || state->request.load() != request;
+    };
+    if (stale()) return;
+    auto watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, row, request, stale] {
+        watcher->deleteLater();
+        if (!stale())
+            emit playbackResolved(row, request, watcher->result());
+    });
+    QPromise<QString> result;
+    result.start();
+    watcher->setFuture(result.future());
+    QThreadPool::globalInstance()->start([row, stale, result = std::move(result)]() mutable {
+        QString error;
+        try {
+            if (!stale())
+                require(fileDigest(row.path, stale) == row.asset, "原视频内容已变化，请重新定位相同内容的文件");
+        } catch (const std::exception &e) {
+            error = QString::fromUtf8(e.what());
+        }
+        result.addResult(error);
+        result.finish();
+    });
 }

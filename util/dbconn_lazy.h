@@ -67,6 +67,7 @@ private:
     static DbConnLazy *instance;
 
     // 声明顺序决定构造顺序：先创建 db，再用 db 构造 sqlQuery。
+    QString configurationError;
     QSqlDatabase db;
     QSqlQuery sqlQuery;
 };

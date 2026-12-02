@@ -261,6 +261,12 @@ CALL day1_ensure_nullable_fk(
     'ALTER TABLE feature_image ADD CONSTRAINT fk_feature_image_video FOREIGN KEY (video_id) REFERENCES video(id) ON DELETE SET NULL'
 );
 
+INSERT IGNORE INTO camera_channel (id, channel_num, camera_name, is_online) VALUES
+(1, 'CH01', '通道 1', 0),
+(2, 'CH02', '通道 2', 0),
+(3, 'CH03', '通道 3', 0),
+(4, 'CH04', '通道 4', 0);
+
 INSERT INTO sys_config (config_key, config_value) VALUES
 ('video_dir', './records'),
 ('image_dir', './images'),

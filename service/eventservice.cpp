@@ -48,12 +48,12 @@ bool EventService::save(const QString &key,const Video &video,double confidence,
         if(!db.commit()){error=db.lastError().text();db.rollback();return false;}
     }
     bool imagesOk=true;
-    if(frames.size()==3){
+    if(!frames.isEmpty()){
         QSqlQuery count(db);count.prepare("SELECT COUNT(*) FROM feature_image WHERE exception_id=:id");count.bindValue(":id",exceptionId);
         if(!count.exec()||!count.next()){error=count.lastError().text();return false;}
-        if(count.value(0).toInt()!=3){
+        if(count.value(0).toInt()<frames.size()){
             ImageService images(db,directory);QList<FeatureImage> saved;
-            imagesOk=images.saveEventImages(frames,video.getChannelId(),exceptionId,video.getStartTime(),saved,error,videoId,offsets);
+            imagesOk=images.saveEventImages(frames,video.getChannelId(),exceptionId,video.getStartTime(),saved,error,videoId,offsets,!complete);
         }
     }
     QSqlQuery status(db);

@@ -1,4 +1,4 @@
-# 复用隔离数据库、真实媒体编解码和模型，验证三层负载及评审交互。
+﻿# 复用隔离数据库、真实媒体编解码和模型，验证三层负载及评审交互。
 param([int]$Jobs=4,[string]$ModelPath='')
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
@@ -23,7 +23,7 @@ try {
         $env:SMART_MONITOR_DB_DRIVER='QSQLITE'
         $env:SMART_MONITOR_DB_NAME=':memory:'
         $env:SMART_MONITOR_AUTOSTART='0'
-        $app=Join-Path $root '.workflow/build/day15_pro/bin/day20_smart_monitor.exe'
+        $app=Join-Path $root '.workflow/build/SmartMonitor/bin/SmartMonitor.exe'
         $probe=Start-Process -FilePath $app -ArgumentList '--runtime-check' -WorkingDirectory $root -WindowStyle Hidden -PassThru
         if(!$probe.WaitForExit(20000)){$probe.Kill();throw 'Runtime check did not exit'}
         if($probe.ExitCode -ne 0){throw "Runtime check failed: $($probe.ExitCode)"}

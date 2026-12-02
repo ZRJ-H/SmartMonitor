@@ -39,3 +39,5 @@ artifacts/
 records/
 models/*.onnx
 images/
+
+database.ini

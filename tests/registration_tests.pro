@@ -1,4 +1,4 @@
-QT += core gui widgets sql testlib
+QT += core network gui widgets sql testlib
 CONFIG += testcase console c++17
 TEMPLATE = app
 TARGET = registration_tests

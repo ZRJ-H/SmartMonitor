@@ -32,5 +32,6 @@ private:
     struct Job{Video video;QString key,queue,images,manifest;double confidence;QList<QImage> frames;QList<qint64> offsets;bool complete;};
     StorageConnection connection_;QMutex mutex_,stagingMutex_;QWaitCondition wake_,space_;
     QQueue<Job> jobs_;QString queue_,images_;bool stopping_=false,replay_=false;
+    int reservedJobs_=0; // Producers publishing a manifest for a free queue slot.
 };
 #endif

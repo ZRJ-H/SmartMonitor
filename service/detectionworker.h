@@ -16,9 +16,11 @@
 #include <condition_variable>
 #include <QCoreApplication>
 #include <QFileInfo>
+#include <QFile>
 #include <QDir>
 #include <QDebug>
 #include "ortgpusession.h"
+#include "inferencebudget.h"
 // One shared model per model revision/backend. Ticket order prevents a channel
 // from monopolizing inference. UI/capture never waits on this lock.
 struct SharedDetectionEngine {
@@ -34,17 +36,19 @@ struct SharedDetectionEngine {
         Turn(SharedDetectionEngine &e):owner(e),lock(e.mutex){auto ticket=e.next++;e.ready.wait(lock,[&]{return ticket==e.serving;});lock.unlock();}
         ~Turn(){lock.lock();++owner.serving;lock.unlock();owner.ready.notify_all();}
     };
-    void loadCpu(){cpu=cv::dnn::readNetFromONNX(model.toStdString());cpu.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);cpu.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);backend="CPU / OpenCV";}
-    static std::shared_ptr<SharedDetectionEngine> acquire(const QString &path, const QString &requestedMode = {}){
+    void loadCpu(){QFile file(model);if(!file.open(QIODevice::ReadOnly))throw std::runtime_error("Cannot open ONNX model");const QByteArray bytes=file.readAll();cpu=cv::dnn::readNetFromONNX(bytes.constData(),static_cast<size_t>(bytes.size()));cpu.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);cpu.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);backend="CPU / OpenCV";}
+    static std::shared_ptr<SharedDetectionEngine> acquire(const QString &path, const QString &requestedMode = {}, const QString &revision = {}){
         static std::mutex cacheMutex;
         static std::map<QString,std::weak_ptr<SharedDetectionEngine>> cache;
-        std::lock_guard<std::mutex> lock(cacheMutex);
+        static std::mutex loadingMutex;
+        std::lock_guard<std::mutex> loading(loadingMutex);
         const QFileInfo info(path);
         const QString mode=(requestedMode.isEmpty() ? qEnvironmentVariable("SMART_MONITOR_DETECTION_BACKEND","cpu") : requestedMode).toLower();
         if(mode!="auto"&&mode!="cpu"&&mode!="directml")throw std::runtime_error("Unknown detection backend");
         const QString directory=qEnvironmentVariable("SMART_MONITOR_GPU_DIR",QCoreApplication::applicationDirPath()+"/gpu");
-        const QString key=info.canonicalFilePath()+QString::number(info.size())+QString::number(info.lastModified().toMSecsSinceEpoch())+mode+directory;
-        if(auto existing=cache[key].lock())return existing;
+        const QString key=info.canonicalFilePath()+QString::number(info.size())+QString::number(info.lastModified().toMSecsSinceEpoch())+mode+directory+revision;
+        {std::lock_guard<std::mutex> lock(cacheMutex);if(auto existing=cache[key].lock())return existing;}
+        InferenceBudget::Turn budget;
         auto engine=std::make_shared<SharedDetectionEngine>();engine->model=path;engine->mode=mode;
         if(mode!="cpu"){
             try{
@@ -57,15 +61,24 @@ struct SharedDetectionEngine {
         }
         if(!engine->gpu)engine->loadCpu();
         qInfo().noquote()<<"Inference backend:"<<engine->backend<<engine->fallback;
-        cache[key]=engine;return engine;
+        {std::lock_guard<std::mutex> lock(cacheMutex);cache[key]=engine;}return engine;
     }
-    cv::Mat forward(const cv::Mat &blob){
+    QString descriptionUnlocked() const {return backend+(fallback.isEmpty()?QString():"（降级原因："+fallback+"）");}
+    cv::Mat forward(const cv::Mat &blob, bool offline=false, QString *backendOut=nullptr){
+        InferenceBudget::Turn budget(offline);
         Turn turn(*this);
-        if(gpu){try{return gpu->run(blob);}catch(const std::exception &e){if(mode=="directml")throw;
+        if(gpu){try{
+            cv::Mat out = gpu->run(blob);
+            if(backendOut) *backendOut = descriptionUnlocked();
+            return out;
+        }catch(const std::exception &e){if(mode=="directml"){if(backendOut)*backendOut=descriptionUnlocked();throw;}
             fallback=QString::fromUtf8(e.what());gpu.reset();loadCpu();qWarning().noquote()<<"GPU failed, CPU fallback:"<<fallback;}}
-        cpu.setInput(blob);return cpu.forward().clone();
+        cpu.setInput(blob);
+        cv::Mat out = cpu.forward().clone();
+        if(backendOut) *backendOut = descriptionUnlocked();
+        return out;
     }
-    QString description(){Turn turn(*this);return backend+(fallback.isEmpty()?QString():"（降级原因："+fallback+"）");}
+    QString description(){Turn turn(*this);return descriptionUnlocked();}
 };
 struct DetectionResult {
     bool found = false;
@@ -76,25 +89,26 @@ struct DetectionResult {
 };
 class DetectionWorker : public QObject {
 public:
-    QString configure(bool enabled, const QString &path, double threshold, const QString &mode = {}) {
+    QString configure(bool enabled, const QString &path, double threshold, const QString &mode = {}, const QString &revision = {}) {
         if (!enabled) { engine.reset(); confidence = threshold; return {}; }
         // Build and warm the replacement before releasing the previous session.
-        try { auto replacement=SharedDetectionEngine::acquire(path, mode); engine=std::move(replacement); confidence=threshold; }
+        try { auto replacement=SharedDetectionEngine::acquire(path, mode, revision); engine=std::move(replacement); confidence=threshold; }
         catch(const std::exception &error){return QString::fromUtf8(error.what());}
         return {};
     }
     QString backend() const {return engine?engine->description():QString("未启用");}
-    DetectionResult detect(const cv::Mat &frame) {
+    DetectionResult detect(const cv::Mat &frame, bool offline=false) {
         DetectionResult result;
         if (!engine) return result;
+        QString usedBackend;
         try {
             const cv::Mat blob = cv::dnn::blobFromImage(frame, 1.0 / 255.0,
                 cv::Size(640, 640), cv::Scalar(), true, false);
-            result = postprocess(engine->forward(blob), frame.size(), confidence);
+            result = postprocess(engine->forward(blob, offline, &usedBackend), frame.size(), confidence);
         } catch (const std::exception &error) {
             result.error = QString::fromUtf8(error.what());
         }
-        result.backend = engine->description();
+        result.backend = usedBackend.isEmpty() ? engine->description() : usedBackend;
         return result;
     }
 

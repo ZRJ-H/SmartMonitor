@@ -81,11 +81,14 @@ OperationLogPage::OperationLogPage(const QSqlDatabase &db,QWidget *parent):QWidg
         shortcut->setContext(Qt::WidgetWithChildrenShortcut);
         connect(shortcut,&QShortcut::activated,this,&OperationLogPage::showSelectedDetails);
     }
-    connect(tabs,&QTabWidget::currentChanged,this,[this,remove,removeSelected](int index){
+    connect(tabs,&QTabWidget::currentChanged,this,[this,remove,removeSelected,search,previous,next](int index){
         const bool operations=index==0;
-        admin->setVisible(operations);function->setVisible(operations);channel->setVisible(!operations);
+        from->setVisible(index<2);to->setVisible(index<2);search->setVisible(index<2);
+        previous->setVisible(index<2);next->setVisible(index<2);status->setVisible(index<2);
+        if(detailsDialog)detailsDialog->close();
+        admin->setVisible(operations);function->setVisible(operations);channel->setVisible(index==1);
         remove->setVisible(operations);removeSelected->setVisible(operations);detailsButton->setVisible(operations);
-        eventImagesButton->setVisible(!operations);eventPlayButton->setVisible(!operations);
+        eventImagesButton->setVisible(index==1);eventPlayButton->setVisible(index==1);
         page=1;reload();
     });
     connect(removeSelected,&QPushButton::clicked,this,[this]{
@@ -118,6 +121,7 @@ OperationLogPage::OperationLogPage(const QSqlDatabase &db,QWidget *parent):QWidg
 }
 // 关闭旧详情并按当前标签查询日志或事件，重建表格避免使用过期选中行。
 void OperationLogPage::reload() {
+    if(tabs->currentIndex()>1)return;
     if(detailsDialog)detailsDialog->close();
     table->clearSelection();
     table->setCurrentCell(-1,-1);
@@ -264,3 +268,5 @@ void OperationLogPage::playSelectedEvent()
     const int row=selectedEventRow();
     if(row>=0 && currentEvents[row].videoId>0)emit playbackRequested(currentEvents[row].videoId,0);
 }
+
+void OperationLogPage::addAnalysisTab(QWidget *page) { tabs->addTab(page,"视频分析"); }

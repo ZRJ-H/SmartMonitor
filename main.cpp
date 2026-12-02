@@ -7,6 +7,12 @@
 #include "service/detectionworker.h"
 
 #include <cstdio>
+#include "util/portablesetup.h"
+#include <QStandardPaths>
+#include <QMessageBox>
+#include <QSettings>
+#include <QLockFile>
+#include <memory>
 #include <QApplication>
 #include <QTimer>
 #include <QSqlDatabase>
@@ -20,6 +26,29 @@ int main(int argc, char *argv[])
     cv::setNumThreads(qBound(1, QThread::idealThreadCount(), 4));
     QCoreApplication::setOrganizationName("QtProjects");
     QCoreApplication::setApplicationName("SmartMonitor");
+    std::unique_ptr<QLockFile> portableLock;
+    if (QFileInfo::exists(QCoreApplication::applicationDirPath()+"/portable.ini")
+        && !app.arguments().contains("--runtime-check") && !app.arguments().contains("--gpu-check")) {
+        QCoreApplication::setApplicationName("SmartMonitorPortable");
+        const QString data = qEnvironmentVariable("SMART_MONITOR_PORTABLE_DATA_DIR",
+            QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+        QDir().mkpath(data);
+        portableLock = std::make_unique<QLockFile>(QDir(data).filePath("application.lock"));
+        QString error;
+        if (!portableLock->tryLock(0)) error = QStringLiteral("程序已在运行，或数据目录不可写：") + data;
+        else error = PortableSetup::initialize(QCoreApplication::applicationDirPath(), data);
+        if (!error.isEmpty()) {
+            qCritical().noquote() << error;
+            if (!app.arguments().contains("--smoke-test")) QMessageBox::critical(nullptr, QStringLiteral("启动失败"), error);
+            return 7;
+        }
+        qputenv("SMART_MONITOR_DB_DRIVER", "QSQLITE");
+        PortableSetup::setPathEnvironment("SMART_MONITOR_DB_NAME", QDir(data).filePath("smart-monitor.sqlite"));
+        PortableSetup::setPathEnvironment("SMART_MONITOR_INDEX_DIR", QDir(data).filePath("file-index"));
+        PortableSetup::setPathEnvironment("SMART_MONITOR_ANALYSIS_DIR", QDir(data).filePath("video-analysis"));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, data);
+    }
     const int gpuCheck=app.arguments().indexOf("--gpu-check");
     if(gpuCheck>=0){
         if(gpuCheck+1>=app.arguments().size()){qCritical("GPU check requires an ONNX model path");return 4;}
@@ -33,7 +62,9 @@ int main(int argc, char *argv[])
     const bool smoke = app.arguments().contains("--smoke-test");
     if (app.arguments().contains("--runtime-check")) {
         // Load both deployed SQL plugins without accessing the production database.
-        for (const QString &driver : {QStringLiteral("QSQLITE"), QStringLiteral("QMYSQL")}) {
+        QStringList drivers{QStringLiteral("QSQLITE")};
+        if (!QFileInfo::exists(QCoreApplication::applicationDirPath()+"/portable.ini")) drivers << QStringLiteral("QMYSQL");
+        for (const QString &driver : drivers) {
             bool valid = false;
             {
                 auto probe = QSqlDatabase::addDatabase(driver, QStringLiteral("runtime-probe"));

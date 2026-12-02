@@ -71,13 +71,13 @@ QPushButton:hover, QToolButton:hover { background-color: #405570; border-color: 
 QPushButton:pressed, QToolButton:pressed { background-color: #1e416e; }
 QPushButton:checked, QToolButton:checked { color: #ffffff; background-color: #24579a; border-color: #93c5fd; }
 QPushButton:focus, QToolButton:focus { border: 2px solid #93c5fd; }
-QPushButton#navButton, QPushButton#imagesNavigation, QPushButton#logsNavigation {
+QPushButton#navButton, QPushButton#imagesNavigation, QPushButton#logsNavigation, QPushButton#analysisNavigation {
     background-color: #151b24; font-size: 16px; border-radius: 8px;
 }
-QPushButton#navButton:hover, QPushButton#imagesNavigation:hover, QPushButton#logsNavigation:hover {
+QPushButton#navButton:hover, QPushButton#imagesNavigation:hover, QPushButton#logsNavigation:hover, QPushButton#analysisNavigation:hover {
     background-color: #405570;
 }
-QPushButton#navButton:checked, QPushButton#imagesNavigation:checked, QPushButton#logsNavigation:checked { background-color: #24579a; border-color: #93c5fd; }
+QPushButton#navButton:checked, QPushButton#imagesNavigation:checked, QPushButton#logsNavigation:checked, QPushButton#analysisNavigation:checked { background-color: #24579a; border-color: #93c5fd; }
 QPushButton#loginButton { background-color: #24579a; border: 2px solid #6fa5ee; border-radius: 33px; font-weight: bold; }
 QPushButton#loginButton:hover { background-color: #2e64a9; }
 QPushButton#videoRecordRefreshButton, QPushButton#refreshCamerasButton,

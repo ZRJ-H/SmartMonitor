@@ -17,7 +17,7 @@ RecordTask 每段先尝试 H.264，再回退 mp4v；不能单凭该报错断言�
 
 运行 `./tests/verify_runtime_dependencies.ps1 -OutputDir ./bin -RequireH264` 检查文件是否齐全。
 实际编码能力仍需写入、封口、解码验证。本次探针实际生成 H.264 并回读 20 帧。
-构建脚本把依赖复制到真实 EXE 输出目录；Qt Creator 默认输出 `bin`，工作流输出 `.workflow/build/day15_pro/bin`。
+构建脚本把依赖复制到真实 EXE 输出目录；Qt Creator 默认输出 `bin`，工作流输出 `.workflow/build/SmartMonitor/bin`。
 
 ## YOLO
 

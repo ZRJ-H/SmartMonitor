@@ -1,0 +1,10 @@
+; Copy beside the EXE as database.ini, or set SMART_MONITOR_DB_CONFIG.
+; Environment variables SMART_MONITOR_DB_* override individual fields.
+[database]
+driver=QMYSQL
+host=127.0.0.1
+port=3306
+name=your_database
+user=your_application_user
+; Supply the password via SMART_MONITOR_DB_PASSWORD or this local file.
+password=

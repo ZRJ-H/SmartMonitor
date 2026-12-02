@@ -18,7 +18,8 @@ public:
     bool saveEventImages(const QList<QImage> &frames, int channelId,
                          qint64 exceptionId, const QDateTime &capturedAt,
                          QList<FeatureImage> &saved, QString &errorText,
-                         qint64 videoId = 0, const QList<qint64> &offsets = {});
+                         qint64 videoId = 0, const QList<qint64> &offsets = {},
+                         bool allowPartial = false);
     bool saveManualImage(const QImage &frame, int channelId,
                          const QDateTime &capturedAt, qint64 videoId,
                          qint64 videoOffsetMs, FeatureImage &saved,

@@ -3,6 +3,7 @@
 
 // 实现教学用 DbConnLazy 单例，演示 QSqlQuery 与数据库连接的构造、复用和销毁顺序。
 #include "dbconn_lazy.h"
+#include "databaseconfig.h"
 
 #include <QDebug>
 #include <QSqlError>
@@ -22,16 +23,13 @@ DbConnLazy *DbConnLazy::getInstance()
 
 // 构造对象并初始化所需成员；冒号后的初始化列表先于函数体执行。
 DbConnLazy::DbConnLazy()
-    // 使用独立连接名，避免这个 Demo 与现有 DbConn 的默认连接重名。
-    : db(QSqlDatabase::addDatabase("QMYSQL", "dbconn_lazy_connection")),
-      sqlQuery(db)
 {
-    db.setHostName("127.0.0.1");
-    db.setPort(3306);
-    db.setUserName("root");
-    db.setPassword("123456");
-    db.setDatabaseName("smart_monitor_db");
-
+    configurationError = DatabaseConfig::configure(db, "dbconn_lazy_connection");
+    if (!configurationError.isEmpty()) {
+        qWarning() << configurationError;
+        return;
+    }
+    sqlQuery = QSqlQuery(db);
     if (!db.open()) {
         qDebug() << "懒汉式数据库连接失败："
                  << db.lastError().text();
@@ -78,7 +76,7 @@ bool DbConnLazy::isOpen() const
 // 返回连接最近的错误文字，不在日志输出连接密码。
 QString DbConnLazy::lastErrorText() const
 {
-    return db.lastError().text();
+    return configurationError.isEmpty() ? db.lastError().text() : configurationError;
 }
 
 // 释放连接相关对象并清空单例，必须在依赖它的窗口/查询释放后执行。

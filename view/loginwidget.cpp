@@ -161,7 +161,7 @@ LoginWidget::LoginWidget(QWidget *parent)
         dialog.setMinimumWidth(480);
         AppTheme::applyLogin(&dialog);
         auto *layout = new QVBoxLayout(&dialog);
-        auto *tip = new QLabel("账号：6-10 位字母、数字或下划线\n密码：6-8 位，不能包含空白字符", &dialog);
+        auto *tip = new QLabel("账号：6-10 位字母、数字或下划线\n密码：6-64 位，不能包含空白字符", &dialog);
         tip->setWordWrap(true);
         layout->addWidget(tip);
         auto *form = new QFormLayout;
@@ -231,7 +231,7 @@ void LoginWidget::login()
         QMessageBox::warning(
             this,
             "密码格式错误",
-            "密码须为 6-8 位且不能包含空白字符。"
+            "密码须为 6-64 位且不能包含空白字符。"
         );
         edit_pwd->setFocus();
         return;

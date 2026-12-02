@@ -1,17 +1,17 @@
 #-------------------------------------------------
-# Day15 MVC 登录与视频分页案例
+# SmartMonitor · Qt 6 智能监控系统主工程
 #-------------------------------------------------
 
-QT += core gui widgets multimedia multimediawidgets sql
+QT += core network gui widgets multimedia multimediawidgets sql
 
-TARGET = day20_smart_monitor
+TARGET = SmartMonitor
 TEMPLATE = app
 DEFINES += QT_DEPRECATED_WARNINGS
 CONFIG += c++17
 
 # Qt 6.11.2 + MinGW 64 位使用的 OpenCV 4.14 配置。
 # 统一 include 可避免重复维护头文件和库路径。
-include(E:/opencv/opencv_qt6.pri)
+include($$PWD/opencv_config.pri)
 
 SOURCES += \
     main.cpp \
@@ -79,16 +79,24 @@ win32 {
         QMAKE_POST_LINK += $$QMAKE_COPY $$shell_quote($$shell_path($$OPENH264_SOURCE)) $$shell_quote($$shell_path($$DESTDIR))
         QMAKE_POST_LINK += $$escape_expand(\n\t)
     }
-    OPENCV_RUNTIME_DLL = E:/opencv/install/x64/mingw/bin/libopencv_world4140.dll
-    OPENCV_VIDEOIO_FFMPEG_DLL = E:/opencv/install/x64/mingw/bin/opencv_videoio_ffmpeg4140_64.dll
-    QMAKE_POST_LINK += $$QMAKE_COPY $$shell_path($$OPENCV_RUNTIME_DLL) $$shell_path($$DESTDIR)
-    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_path($$OPENCV_VIDEOIO_FFMPEG_DLL) $$shell_path($$DESTDIR)
+    opencvDestination = $$absolute_path($$DESTDIR, $$OUT_PWD)
+    opencvSource = $$absolute_path($$SMART_MONITOR_OPENCV_BIN)
+    !equals(opencvSource, $$opencvDestination) {
+        OPENCV_RUNTIME_DLL = $${SMART_MONITOR_OPENCV_BIN}/libopencv_world4140.dll
+        OPENCV_VIDEOIO_FFMPEG_DLL = $${SMART_MONITOR_OPENCV_BIN}/opencv_videoio_ffmpeg4140_64.dll
+        QMAKE_POST_LINK += $$QMAKE_COPY $$shell_quote($$shell_path($$OPENCV_RUNTIME_DLL)) $$shell_quote($$shell_path($$DESTDIR))
+        QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$OPENCV_VIDEOIO_FFMPEG_DLL)) $$shell_quote($$shell_path($$DESTDIR))
+    }
 }
 
 RESOURCES += resources.qrc
 
-include($$PWD/day7_day8.pri)
+include($$PWD/modules.pri)
 
 HEADERS += view/apptheme.h service/detectionworker.h
 
 include($$PWD/view/mainwidget.pri)
+
+HEADERS += util/portablesetup.h
+
+HEADERS += util/databaseconfig.h

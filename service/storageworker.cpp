@@ -11,14 +11,33 @@ void StorageWorker::submit(const Video &v,const QString &k,double c,const QList<
     {QMutexLocker lock(&mutex_);queue=queue_;images=images_;}
     // Durable before enqueue: a process crash or shutdown cannot lose an accepted event.
     // This executes on RecordTask's thread, never on the GUI thread.
-    QMutexLocker stagingLock(&stagingMutex_);
-    QString manifest,error;
+    QString error;
     MediaRecoveryService staging(QSqlDatabase(),queue,images);
-    if(!staging.stage(v,k,c,f,o,done,manifest,error)){emit warning("媒体恢复清单写入失败，录像仍保留："+error);return;}
-    QMutexLocker lock(&mutex_);
-    while(jobs_.size()>=8 && !stopping_)space_.wait(&mutex_);
-    if(stopping_){emit warning("存储已停止，待办已落盘，下次启动重试");return;}
-    jobs_.enqueue({v,k,queue,images,manifest,c,f,o,done});wake_.wakeOne();
+    MediaRecoveryService::PreparedManifest pending;
+    if(!staging.prepare(v,k,c,f,o,done,pending,error)){
+        emit warning("媒体恢复清单写入失败，录像仍保留："+error);
+        return;
+    }
+    {
+        QMutexLocker lock(&mutex_);
+        while(jobs_.size()+reservedJobs_>=8 && !stopping_)space_.wait(&mutex_);
+        ++reservedJobs_;
+    }
+    {
+        QMutexLocker stagingLock(&stagingMutex_);
+        const bool published=pending.publish(error);
+        QMutexLocker lock(&mutex_);
+        --reservedJobs_;
+        if(published && !stopping_){
+            jobs_.enqueue({v,k,queue,images,pending.file.fileName(),c,f,o,done});
+            wake_.wakeOne();
+            return;
+        }
+        space_.wakeOne();
+        if(published) error="存储已停止，待办已落盘，下次启动重试";
+        else error="媒体恢复清单写入失败，录像仍保留："+error;
+    }
+    emit warning(error);
 }
 void StorageWorker::requestReplay(){QMutexLocker l(&mutex_);if(!stopping_){replay_=true;wake_.wakeOne();}}
 void StorageWorker::finish(){QMutexLocker l(&mutex_);stopping_=true;wake_.wakeAll();space_.wakeAll();}
@@ -50,15 +69,15 @@ void StorageWorker::run(){
                     if(!audit.record(0,"智能事件",job.key+(job.complete?" 已完成":" 提前结束"),QDateTime::currentDateTime(),auditError))emit warning("事件已保存，审计失败："+auditError);}
                     emit saved(job.key,job.complete);}
             } else if(replay){
-                // Do not replay a manifest between its durable write and enqueue.
-                // Never wait here: a producer may be waiting for this thread to drain.
-                if(stagingMutex_.tryLock()){
-                    bool queued;{QMutexLocker lock(&mutex_);queued=!jobs_.isEmpty();}
-                    if(queued){stagingMutex_.unlock();continue;}
-                    MediaRecoveryService service(db,queue,images);QStringList errors;
-                    service.replay(errors,4);stagingMutex_.unlock();
-                    if(!errors.isEmpty())emit warning("媒体恢复待处理："+errors.first());
-                } // Busy producer will enqueue; older pending records retry next minute.
+                MediaRecoveryService service(db,queue,images);
+                QStringList candidates;
+                {
+                    QMutexLocker stagingLock(&stagingMutex_);
+                    {QMutexLocker lock(&mutex_);if(!jobs_.isEmpty())continue;}
+                    candidates=service.nextManifests(4);
+                }
+                for (const auto &manifest : candidates)
+                    if (!service.applyStaged(manifest,error)) emit warning("媒体恢复待处理："+error);
             }
         }
         db.close();

@@ -3,6 +3,8 @@
 #include "latestframebuffer.h"
 #include "sourceeventrow.h"
 #include <QObject>
+#include <QReadWriteLock>
+#include <memory>
 class SourceAnalysisWorker;
 class ResourceMonitor;
 #include "../model/channelconfig.h"
@@ -59,6 +61,12 @@ signals:
     void sourcePlaybackResolved(const SourceEventRow& row, quint64 request, const QString& error);
 
 private:
+    // A blocked driver can resume after this controller and its consumers are gone.
+    struct CaptureDelivery {
+        QReadWriteLock lock;
+        bool open = true;
+    };
+    std::shared_ptr<CaptureDelivery> capture_delivery_;
     ResourceMonitor* resource_monitor_ = nullptr;
     bool gpu_enabled_ = false;
     void apply_gpu_preference();

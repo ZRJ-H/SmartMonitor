@@ -21,16 +21,19 @@ ImageService::ImageService(const QSqlDatabase &database,
 {
 }
 
-// 要求完整三图，在同一数据库事务中保存关联；失败补偿本次新建的文件。
+// 默认要求完整三图，中断事件允许保存已采集的 1~3 张；失败补偿本次新建的文件。
 bool ImageService::saveEventImages(const QList<QImage> &frames, int channelId,
                                    qint64 exceptionId, const QDateTime &capturedAt,
                                    QList<FeatureImage> &saved, QString &errorText,
-                                   qint64 videoId, const QList<qint64> &offsets)
+                                   qint64 videoId, const QList<qint64> &offsets,
+                                   bool allowPartial)
 {
     saved.clear();
     errorText.clear();
-    if (frames.size() != 3 || (videoId > 0 && offsets.size() != 3)) {
-        errorText = QString::fromUtf8("异常事件必须正好3张图片");
+    const bool countValid = allowPartial ? (!frames.isEmpty() && frames.size() <= 3) : (frames.size() == 3);
+    if (!countValid || (videoId > 0 && offsets.size() != frames.size())) {
+        errorText = allowPartial ? QString::fromUtf8("异常事件图片数量无效")
+                                 : QString::fromUtf8("异常事件必须正好3张图片");
         return false;
     }
     if (channelId < 1 || channelId > 4 || exceptionId <= 0 || !capturedAt.isValid()) {

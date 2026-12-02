@@ -1,8 +1,8 @@
-QT += core gui widgets multimedia multimediawidgets sql testlib
+QT += core network gui widgets multimedia multimediawidgets sql testlib
 CONFIG += testcase console c++17
 TEMPLATE = app
 TARGET = gpu_file_workflow_tests
-include(E:/opencv/opencv_qt6.pri)
+include($$PWD/../opencv_config.pri)
 SOURCES += \
     $$PWD/tst_gpu_file_workflow.cpp \
     $$PWD/../manager/windowmanager.cpp \
@@ -54,7 +54,7 @@ HEADERS += \
     $$PWD/../view/mywidget.h
 
 
-include($$PWD/../day7_day8.pri)
+include($$PWD/../modules.pri)
 
 HEADERS += ../view/apptheme.h
 RESOURCES += ../resources.qrc

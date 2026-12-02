@@ -26,8 +26,10 @@ void Day2AuthTests::validatesAccountAndPasswordBoundaries()
     QVERIFY(AuthPolicy::isPasswordValid("123456"));
     QVERIFY(AuthPolicy::isPasswordValid("12345678"));
     QVERIFY(!AuthPolicy::isPasswordValid("12345"));
-    QVERIFY(!AuthPolicy::isPasswordValid("123456789"));
+    QVERIFY(AuthPolicy::isPasswordValid(QString(64, 'x')));
+    QVERIFY(!AuthPolicy::isPasswordValid(QString(65, 'x')));
     QVERIFY(!AuthPolicy::isPasswordValid("12 456"));
+    QVERIFY(!AuthPolicy::isPasswordValid("123456\n"));
 }
 
 void Day2AuthTests::locksAfterThirdFailureAndUnlocksAfterTenMinutes()

@@ -9,6 +9,9 @@
 #include "operationlogpage.h"
 #include "playbackpage.h"
 #include "settingspage.h"
+#include "analysis/analysispage.h"
+#include "../service/analysis/analysisservice.h"
+#include <QCloseEvent>
 #include <QButtonGroup>
 #include <QDir>
 #include <QFrame>
@@ -37,6 +40,13 @@ MainWidget::MainWidget(QWidget* parent)
     log_page_ = new OperationLogPage(DbConn::getInstance()->database());
     page_stack->addWidget(image_page_);
     page_stack->addWidget(log_page_);
+    analysis_ = new AnalysisService({}, this);
+    analysis_page_ = new AnalysisPage(analysis_);
+    analysis_page_->setDefaultModel(settings_page_->modelPath(),settings_page_->confidence());
+    page_stack->addWidget(analysis_page_);
+    analysis_logs_ = new AnalysisLogView(analysis_);
+    log_page_->addAnalysisTab(analysis_logs_);
+    connect(analysis_, &AnalysisService::shutdownFinished, this, [this] { if (closing_) { emit shutdownReady(); close(); } });
     init_connect();
 
     if (!settings_page_->startupMessage().isEmpty())
@@ -56,6 +66,7 @@ MainWidget::MainWidget(QWidget* parent)
 }
 MainWidget::~MainWidget()
 {
+    analysis_->shutdown();
     maintenance_->stop();
     monitoring_->shutdown();
 }
@@ -68,6 +79,20 @@ void MainWidget::updateImageDirectory(const QString& path)
 }
 void MainWidget::init_connect()
 {
+    connect(analysis_button_, &QPushButton::clicked, this, [this] {
+        if(require_permission(AuthPermission::Settings,"分析本地视频"))page_stack->setCurrentWidget(analysis_page_);
+    });
+    connect(analysis_logs_, &AnalysisLogView::taskRequested, this, [this](const QString &id) {
+        if(require_permission(AuthPermission::Settings,"查看分析任务")){page_stack->setCurrentWidget(analysis_page_);analysis_button_->setChecked(true);analysis_page_->focusTask(id);}
+    });
+    connect(analysis_page_, &AnalysisPage::gpuToggleRequested, this, [this](bool enabled) {
+        if(require_permission(AuthPermission::Settings,"切换检测加速"))monitoring_->setGpuEnabled(enabled);
+        analysis_page_->setGpuPreference(monitoring_->gpuEnabled());
+    });
+    connect(monitoring_, &MonitoringController::gpuPreferenceChanged, analysis_, &AnalysisService::setGpuEnabled);
+    connect(monitoring_, &MonitoringController::gpuPreferenceChanged, analysis_page_, &AnalysisPage::setGpuPreference);
+    connect(monitoring_, &MonitoringController::resourceUsageReady, analysis_, &AnalysisService::setResourceUsage);
+    connect(monitoring_, &MonitoringController::resourceUsageReady, analysis_page_, &AnalysisPage::setResourceUsage);
     connect(btn_monitor_page, &QPushButton::clicked, this, &MainWidget::show_monitor_page);
     connect(btn_playback_page, &QPushButton::clicked, this, &MainWidget::show_playback_page);
     connect(btn_setting_page, &QPushButton::clicked, this, &MainWidget::show_setting_page);
@@ -177,6 +202,11 @@ void MainWidget::init_connect()
 void MainWidget::update_management_access()
 {
     const bool allowed = auth_session.isLoggedIn();
+    analysis_->setActor(allowed ? auth_session.userId() : 0);
+    analysis_page_->setAccessEnabled(allowed);
+    analysis_logs_->setEnabled(allowed);
+    if (!allowed) analysis_logs_->clearSession();
+    analysis_button_->setEnabled(allowed);
     for (auto button : { images_button_, logs_button_, btn_playback_page, btn_setting_page })
         button->setEnabled(allowed);
     monitor_page_->setAccessEnabled(allowed);
@@ -206,13 +236,18 @@ void MainWidget::init_ui()
     top_bar->setObjectName("topBar");
     top_bar->setFixedHeight(118);
 
-    QHBoxLayout* top_layout = new QHBoxLayout(top_bar);
-    top_layout->setContentsMargins(36, 16, 30, 12);
+    auto top_rows = new QVBoxLayout(top_bar);
+    auto brand_layout = new QHBoxLayout;
+    QHBoxLayout* top_layout = new QHBoxLayout;
+    top_rows->addLayout(brand_layout);top_rows->addLayout(top_layout);
+    top_rows->setContentsMargins(24,6,24,6);
+    top_layout->setContentsMargins(0,0,0,0);
     top_layout->setSpacing(16);
 
     QLabel* lab_title = new QLabel("安防监控系统管理平台");
     lab_title->setObjectName("titleLabel");
-    top_layout->addWidget(lab_title);
+    brand_layout->addWidget(lab_title);
+    brand_layout->addStretch();
     top_layout->addStretch();
 
     // 这三个按钮保存为成员变量，稍后分别连接到三个页面切换槽。
@@ -243,6 +278,10 @@ void MainWidget::init_ui()
         button->setMinimumSize(65, 46);
         top_layout->addWidget(button);
     }
+    analysis_button_ = new QPushButton("视频分析");
+    analysis_button_->setObjectName("analysisNavigation");
+    analysis_button_->setCheckable(true);analysis_button_->setMinimumSize(90,46);
+    nav_group->addButton(analysis_button_);top_layout->addWidget(analysis_button_);
     btn_monitor_page->setChecked(true);
 
     // lab_time 会被 QTimer 每隔一秒更新，因此必须保存为成员变量。
@@ -250,18 +289,19 @@ void MainWidget::init_ui()
     lab_time->setObjectName("timeLabel");
     lab_time->setMinimumWidth(210);
     lab_time->setAlignment(Qt::AlignCenter);
-    top_layout->addWidget(lab_time);
+    brand_layout->addWidget(lab_time);
 
     QFrame* login_box = new QFrame;
     login_box->setObjectName("loginBox");
     login_box->setFixedWidth(88);
+    login_box->setMaximumHeight(58);
     QVBoxLayout* login_layout = new QVBoxLayout(login_box);
     login_layout->setContentsMargins(4, 0, 4, 0);
     login_layout->setSpacing(4);
 
     btn_login = new QPushButton("登录");
     btn_login->setObjectName("loginButton");
-    btn_login->setFixedSize(66, 66);
+    btn_login->setFixedSize(66, 34);
 
     lab_login = new QLabel("未登录");
     lab_login->setObjectName("loginLabel");
@@ -378,4 +418,18 @@ void MainWidget::logout()
 void MainWidget::update_time()
 {
     lab_time->setText(QDateTime::currentDateTime().toString("yyyy-MM-dd  HH:mm:ss"));
+}
+
+void MainWidget::requestShutdown() {
+    if(closing_)return;
+    closing_=true;
+    setWindowTitle("正在保存分析检查点并停止…");
+    analysis_page_->setAccessEnabled(false);
+    analysis_->setActor(0);
+    if(analysis_->stopped()){emit shutdownReady();close();return;}
+    analysis_->shutdown();
+}
+void MainWidget::closeEvent(QCloseEvent *event) {
+    if(analysis_->stopped()){event->accept();return;}
+    event->ignore();requestShutdown();
 }

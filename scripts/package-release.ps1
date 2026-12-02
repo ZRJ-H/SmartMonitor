@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$QtRoot='D:/Develop/QT6/6.11.2/mingw_64',
     [string]$MinGWRoot='D:/Develop/QT6/Tools/mingw1310_64',
     [string]$OpenCVBin='E:/opencv/install/x64/mingw/bin',
@@ -12,7 +12,7 @@ $report=Get-Content "$root/artifacts/verification/latest.json" -Raw | ConvertFro
 $expected=@(Get-ChildItem "$root/tests/*_tests.pro").Count+1
 if($report.status -ne 'passed' -or $report.results.Count -ne $expected){throw 'Full build/test verification required before packaging'}
 if(!$report.sourceFingerprint -or (& "$PSScriptRoot/source-fingerprint.ps1" -Root $root) -ne $report.sourceFingerprint){throw 'Source differs from verified build; rerun full verification'}
-$app=@($report.results | Where-Object {$_.project -eq 'day15_pro.pro'})
+$app=@($report.results | Where-Object {$_.project -eq 'SmartMonitor.pro'})
 if($app.Count -ne 1){throw 'Verified application missing'}
 $source=$app[0].executable
 if((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $app[0].sha256){throw 'Executable differs from verified binary'}

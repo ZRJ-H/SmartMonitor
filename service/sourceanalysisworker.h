@@ -10,14 +10,14 @@
 #include <atomic>
 #include "sourceeventrow.h"
 // This object's entire decoder/index/model state lives on its worker thread.
-// Only requestPosition()/cancel() are thread-safe cross-thread entry points.
+// requestPosition(), resolvePlayback() and cancel() accept cross-thread calls.
 class SourceAnalysisWorker:public QObject {
     Q_OBJECT
 public:
     explicit SourceAnalysisWorker(QString directory,QObject *parent=nullptr);
     ~SourceAnalysisWorker() override;
     void requestPosition(int channel,qint64 pts,quint64 generation);
-    void cancel(){cancelled_.store(true);}
+    void cancel(){cancelled_.store(true); playback_->stopped.store(true);}
 public slots:
     void setGpuEnabled(bool enabled); // Worker-thread only; retains analysis checkpoints.
     void configure(int channel,const QString &path,bool enabled,const QString &model,double confidence);
@@ -33,6 +33,11 @@ signals:
     void playbackResolved(const SourceEventRow &row,quint64 request,const QString &error);
     void analysisFinished(const QString &key,int eventCount);
 private:
+    struct PlaybackState {
+        std::atomic<quint64> request{0};
+        std::atomic_bool stopped{false};
+    };
+    std::shared_ptr<PlaybackState> playback_ = std::make_shared<PlaybackState>();
     bool gpu_enabled_ = false;
     struct Job;
     struct Position {qint64 pts=0;quint64 generation=0;};
@@ -43,6 +48,7 @@ private:
     bool openIndex(QString &error);
     void tick();void process(Job &job);void publishBoxes();
     QString hashFile(const QString &path);
+    void startPlaybackHash(const SourceEventRow &row, quint64 request);
     void exec(const QString &sql,const QVariantList &args={});
     void refresh();
 };

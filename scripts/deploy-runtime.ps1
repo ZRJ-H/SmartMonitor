@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $OutputDir = [IO.Path]::GetFullPath($OutputDir)
 if (!$MySQLRuntime) { $MySQLRuntime = Join-Path $root 'bin' }
-$exe = Join-Path $OutputDir 'day20_smart_monitor.exe'
+$exe = Join-Path $OutputDir 'SmartMonitor.exe'
 if (!(Test-Path -LiteralPath $exe)) { throw "Application missing: $exe" }
 $savedPath = $env:PATH
 try {

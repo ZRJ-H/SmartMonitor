@@ -37,6 +37,14 @@ private slots:
     QVERIFY(q.exec("SELECT event_status FROM exception_log"));QVERIFY(q.next());QCOMPARE(q.value(0).toString(),QString("complete"));
     // 缺帧的完整事件不允许形成“已完成”记录。
     QVERIFY(!service.save("key-b",video,.9,{frame},{0},true,error));
+    // 中断或稀疏帧事件允许保存已采集的 1~2 张图片并记为 interrupted，可重复幂等重放。
+    Video sparseVideo("sparse.mp4",dir.filePath("sparse.mp4"),2,time.addSecs(65),time.addSecs(125),100);
+    QVERIFY2(service.save("key-sparse",sparseVideo,.85,{frame,frame},{0,1000},false,error),qPrintable(error));
+    QVERIFY2(service.save("key-sparse",sparseVideo,.85,{frame,frame},{0,1000},false,error),qPrintable(error));
+    QVERIFY(q.exec("SELECT event_status FROM exception_log WHERE event_desc='key-sparse'"));QVERIFY(q.next());
+    QCOMPARE(q.value(0).toString(),QString("interrupted"));
+    QVERIFY(q.exec("SELECT COUNT(*) FROM feature_image WHERE exception_id=(SELECT id FROM exception_log WHERE event_desc='key-sparse')"));QVERIFY(q.next());
+    QCOMPARE(q.value(0).toInt(),2);
  }
 };
 QTEST_GUILESS_MAIN(EventRecordingTests)

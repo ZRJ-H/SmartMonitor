@@ -4,20 +4,19 @@
 
 // 实现 MySQL 连接的懒加载、状态查询和安全释放流程。
 #include "dbconn.h"
+#include "databaseconfig.h"
 
 // 懒汉式：只初始化空指针，首次访问时才连接数据库。
 DbConn* DbConn::dbConn = nullptr;
 
 // 构造对象并初始化所需成员；冒号后的初始化列表先于函数体执行。
 DbConn::DbConn()
-    : db(QSqlDatabase::addDatabase(qEnvironmentVariable("SMART_MONITOR_DB_DRIVER", "QMYSQL")))
 {
-    db.setHostName(qEnvironmentVariable("SMART_MONITOR_DB_HOST", "127.0.0.1"));
-    db.setPort(3306);
-    db.setUserName(qEnvironmentVariable("SMART_MONITOR_DB_USER", "root"));
-    db.setPassword(qEnvironmentVariable("SMART_MONITOR_DB_PASSWORD", "123456"));
-    db.setDatabaseName(qEnvironmentVariable("SMART_MONITOR_DB_NAME", "smart_monitor_db"));
-
+    configurationError = DatabaseConfig::configure(db);
+    if (!configurationError.isEmpty()) {
+        qWarning() << configurationError;
+        return;
+    }
     if (!db.open()) {
         qDebug() << "数据库连接失败："
                  << db.lastError().text();
@@ -73,7 +72,7 @@ bool DbConn::isOpen() const
 // 返回连接最近的错误文字，不在日志输出连接密码。
 QString DbConn::lastErrorText() const
 {
-    return db.lastError().text();
+    return configurationError.isEmpty() ? db.lastError().text() : configurationError;
 }
 
 // 释放连接相关对象并清空单例，必须在依赖它的窗口/查询释放后执行。
